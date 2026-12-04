@@ -1,7 +1,8 @@
+use private_trees::inference::tree::Tree;
 use tfhe::{ConfigBuilder, FheUint8, generate_keys, prelude::{FheDecrypt, FheTryEncrypt}, set_server_key};
 
 fn main() -> Result<(), Box<dyn std::error::Error>>{
-    let config = ConfigBuilder::default().build();
+    /*let config = ConfigBuilder::default().build();
 
     let (client_key, server_key) = generate_keys(config); 
 
@@ -18,5 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>>{
     let clear_c: u8 = encrypted_c.decrypt(&client_key);
     assert!(clear_c == 18u8); 
 
-    Ok(())   
+    Ok(())*/ 
+    let json = std::fs::read_to_string("src/python/tree.json")?;
+    let tree: Tree = serde_json::from_str(&json)?; 
+    println!("{:?}", tree);
+
+    Ok(())
 }

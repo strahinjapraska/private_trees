@@ -1,0 +1,139 @@
+{
+  "features": [
+    "Culmen Length (mm)",
+    "Culmen Depth (mm)",
+    "Flipper Length (mm)",
+    "Body Mass (g)",
+    "Island_Biscoe",
+    "Island_Dream",
+    "Island_Torgersen",
+    "Sex_FEMALE",
+    "Sex_MALE",
+    "Clutch Completion_No",
+    "Clutch Completion_Yes"
+  ],
+  "nodes": [
+    {
+      "Internal": {
+        "feature": 1,
+        "threshold": 16.399999618530273,
+        "left": 1,
+        "right": 4
+      }
+    },
+    {
+      "Internal": {
+        "feature": 3,
+        "threshold": 3750.0,
+        "left": 2,
+        "right": 3
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 0
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 2
+      }
+    },
+    {
+      "Internal": {
+        "feature": 0,
+        "threshold": 42.35000038146973,
+        "left": 5,
+        "right": 8
+      }
+    },
+    {
+      "Internal": {
+        "feature": 1,
+        "threshold": 16.65000057220459,
+        "left": 6,
+        "right": 7
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 0
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 0
+      }
+    },
+    {
+      "Internal": {
+        "feature": 5,
+        "threshold": 0.5,
+        "left": 9,
+        "right": 14
+      }
+    },
+    {
+      "Internal": {
+        "feature": 1,
+        "threshold": 17.449999809265137,
+        "left": 10,
+        "right": 13
+      }
+    },
+    {
+      "Internal": {
+        "feature": 4,
+        "threshold": 0.5,
+        "left": 11,
+        "right": 12
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 0
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 2
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 0
+      }
+    },
+    {
+      "Internal": {
+        "feature": 0,
+        "threshold": 44.64999961853027,
+        "left": 15,
+        "right": 18
+      }
+    },
+    {
+      "Internal": {
+        "feature": 7,
+        "threshold": 0.5,
+        "left": 16,
+        "right": 17
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 0
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 1
+      }
+    },
+    {
+      "Leaf": {
+        "class_id": 1
+      }
+    }
+  ]
+}
