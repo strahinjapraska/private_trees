@@ -1,4 +1,4 @@
-use private_trees::inference::tree::Tree;
+use private_trees::inference::tree::{RandomForest, Tree};
 use tfhe::{ConfigBuilder, FheUint8, generate_keys, prelude::{FheDecrypt, FheTryEncrypt}, set_server_key};
 
 fn main() -> Result<(), Box<dyn std::error::Error>>{
@@ -21,8 +21,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>>{
 
     Ok(())*/ 
     let json = std::fs::read_to_string("src/python/tree.json")?;
-    let tree: Tree = serde_json::from_str(&json)?; 
+    let tree: Tree = serde_json::from_str(&json)?;
     println!("{:?}", tree);
+
+    let forest_json = std::fs::read_to_string("src/python/forest.json")?;
+    let forest: RandomForest = serde_json::from_str(&forest_json)?;
+    println!(
+        "Loaded forest: {} features, {} classes, {} trees",
+        forest.features.len(),
+        forest.classes.len(),
+        forest.trees.len()
+    );
 
     Ok(())
 }
