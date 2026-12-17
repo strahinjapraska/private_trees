@@ -1,46 +1,12 @@
+mod models;
+
 use actix_web::{web, App, HttpServer, HttpResponse, Responder};
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tfhe::prelude::*;
 use tfhe::{generate_keys, set_server_key, ConfigBuilder, FheUint8};
 use parking_lot::Mutex;
 use log::info;
-
-#[derive(Serialize, Deserialize)]
-struct EncryptRequest {
-    value: u8,
-}
-
-#[derive(Serialize, Deserialize)]
-struct EncryptResponse {
-    encrypted_value: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct HealthResponse {
-    status: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct CompareKeylessRequest {
-    encrypted_value: String,  // Client-encrypted value
-    threshold: u8,            // Public threshold (part of model)
-}
-
-#[derive(Serialize, Deserialize)]
-struct CompareKeylessResponse {
-    encrypted_result: String, // Encrypted result (server cannot decrypt)
-}
-
-#[derive(Serialize, Deserialize)]
-struct DecryptRequest {
-    encrypted_value: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct DecryptResponse {
-    value: u8,
-}
+use models::*;
 
 // Only the ClientKey can decrypt; it is used by /encrypt and /decrypt.
 // The ServerKey (evaluation key) is installed per worker thread, see main().
@@ -170,6 +136,100 @@ fn apply_comparison_lut_keyless(encrypted_value: &FheUint8, threshold: u8) -> Fh
     encrypted_value.gt(threshold).cast_into()
 }
 
+fn decode_ciphertext(b64: &str) -> Result<FheUint8, HttpResponse> {
+    let bytes = base64::decode(b64).map_err(|_| {
+        HttpResponse::BadRequest().json(serde_json::json!({ "error": "Invalid base64 encoding" }))
+    })?;
+    postcard::from_bytes(&bytes).map_err(|_| {
+        HttpResponse::BadRequest().json(serde_json::json!({ "error": "Invalid encrypted value format" }))
+    })
+}
+
+fn resolve_operand(op: &Operand) -> Result<FheUint8, HttpResponse> {
+    match op {
+        // Trivial encryption: a noiseless public constant, no key material needed
+        Operand::Plain(v) => Ok(FheUint8::encrypt_trivial(*v)),
+        Operand::Encrypted(b64) => decode_ciphertext(b64),
+    }
+}
+
+// Endpoint: POST /select
+// Homomorphic multiplexer: returns condition ? if_true : if_false, all under encryption.
+// Uses only the ServerKey; the server never learns which branch was chosen.
+async fn select(req: web::Json<SelectRequest>) -> impl Responder {
+    let condition = match decode_ciphertext(&req.condition) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let if_true = match resolve_operand(&req.if_true) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let if_false = match resolve_operand(&req.if_false) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let result = condition.ne(0u8).if_then_else(&if_true, &if_false);
+
+    match postcard::to_allocvec(&result) {
+        Ok(bytes) => HttpResponse::Ok().json(SelectResponse {
+            encrypted_result: base64::encode(&bytes),
+        }),
+        Err(e) => {
+            eprintln!("Serialization error: {}", e);
+            HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": "Failed to serialize result"
+            }))
+        }
+    }
+}
+
+fn encrypted_response(ct: &FheUint8) -> HttpResponse {
+    match postcard::to_allocvec(ct) {
+        Ok(bytes) => HttpResponse::Ok().json(SelectResponse {
+            encrypted_result: base64::encode(&bytes),
+        }),
+        Err(e) => {
+            eprintln!("Serialization error: {}", e);
+            HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": "Failed to serialize result"
+            }))
+        }
+    }
+}
+
+// Endpoint: POST /add  — body: {"lhs": <ciphertext|u8>, "rhs": <ciphertext|u8>}
+// Wrapping addition mod 256. A plaintext operand uses the cheaper scalar addition.
+async fn add(req: web::Json<ArithRequest>) -> impl Responder {
+    use Operand::{Encrypted, Plain};
+    let result = match (&req.lhs, &req.rhs) {
+        (Plain(a), Plain(b)) => Ok(FheUint8::encrypt_trivial(a.wrapping_add(*b))),
+        (Encrypted(c), Plain(p)) | (Plain(p), Encrypted(c)) => decode_ciphertext(c).map(|c| &c + *p),
+        (Encrypted(a), Encrypted(b)) => decode_ciphertext(a)
+            .and_then(|a| decode_ciphertext(b).map(|b| &a + &b)),
+    };
+    match result {
+        Ok(ct) => encrypted_response(&ct),
+        Err(resp) => resp,
+    }
+}
+
+// Endpoint: POST /mul  — body: {"lhs": <ciphertext|u8>, "rhs": <ciphertext|u8>}
+// Wrapping multiplication mod 256. A plaintext operand uses the cheaper scalar multiplication.
+async fn mul(req: web::Json<ArithRequest>) -> impl Responder {
+    use Operand::{Encrypted, Plain};
+    let result = match (&req.lhs, &req.rhs) {
+        (Plain(a), Plain(b)) => Ok(FheUint8::encrypt_trivial(a.wrapping_mul(*b))),
+        (Encrypted(c), Plain(p)) | (Plain(p), Encrypted(c)) => decode_ciphertext(c).map(|c| &c * *p),
+        (Encrypted(a), Encrypted(b)) => decode_ciphertext(a)
+            .and_then(|a| decode_ciphertext(b).map(|b| &a * &b)),
+    };
+    match result {
+        Ok(ct) => encrypted_response(&ct),
+        Err(resp) => resp,
+    }
+}
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
@@ -199,6 +259,9 @@ async fn main() -> std::io::Result<()> {
             .route("/encrypt", web::post().to(encrypt))
             .route("/decrypt", web::post().to(decrypt))
             .route("/compare", web::post().to(compare_keyless))
+            .route("/select", web::post().to(select))
+            .route("/add", web::post().to(add))
+            .route("/mul", web::post().to(mul))
     })
     .bind("0.0.0.0:8080")?
     .run()
