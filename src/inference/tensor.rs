@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tfhe::{FheBool, FheInt8};
+use tfhe::{FheBool, FheInt4, FheInt8, FheUint2};
 use rayon::prelude::*;
 use tfhe::prelude::*; 
   
@@ -39,14 +39,18 @@ impl GemmTensors {
     /// S <- R == C 
     /// Computes path indicator for each leaf node in parallel by summing columns of C weighted by Q and checking if == D
     pub fn compute_paths(&self, q: &[FheBool]) -> Vec<FheBool> {
-        let n_leaf = self.d.len();  
-        let q_int : Vec<FheInt8> =  q.iter()
+        let n_leaf = self.d.len();
+        let q_int : Vec<FheInt4> =  q.iter()
             .map(|b| b.clone().cast_into())
             .collect(); 
 
-        (0..n_leaf).into_par_iter() 
+        (0..n_leaf)
+        .into_par_iter() 
         .map(|l|{
-            let mut sum = FheInt8::encrypt_trivial(0i8); 
+            if self.l_q[l] == 0 {
+                return FheBool::encrypt_trivial(false);
+            }
+            let mut sum = FheInt4::encrypt_trivial(0i8); 
             for i in 0..self.c.len(){
                 match self.c[i][l]{
                     1 => sum = &sum + &q_int[i], 
@@ -59,23 +63,23 @@ impl GemmTensors {
     }
 
     /// S <- R* L_q  
-    pub fn compute_output(&self, s: &[FheBool]) -> FheInt8{
-        let output: Vec<FheInt8> = 
+    pub fn compute_output(&self, s: &[FheBool]) -> FheUint2{
+        let output: Vec<FheUint2> = 
         s.par_iter()
         .zip(self.l_q.par_iter()) 
         .filter(|&(_, &leaf)|  leaf != 0)// skip if class id = 0 to not waste time multiplying
         .map(|(s_l, &leaf) | {
-            let s_int = FheInt8::cast_from(s_l.clone()); 
+            let s_int = FheUint2::cast_from(s_l.clone()); 
             if leaf == 1{
                 s_int // small optimization to avoid multiplying for no reason 
             } else{
-                s_int * (leaf as i8)
+                s_int * leaf 
             }
         }) 
         .collect(); 
 
         // Tree parallel sum 
-        output.into_par_iter().reduce_with(|a, b| a+ b).unwrap_or_else(|| FheInt8::encrypt_trivial(0i8))
+        output.into_par_iter().reduce_with(|a, b| a+ b).unwrap_or_else(|| FheUint2::encrypt_trivial(0u8))
 
     }
 

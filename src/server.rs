@@ -1,4 +1,4 @@
-use tfhe::{FheInt8, ServerKey, set_server_key};
+use tfhe::{FheInt8, FheUint2, ServerKey, set_server_key};
 
 use crate::inference::tensor::GemmTensors;
 use crate::inference::tree::Tree;
@@ -23,7 +23,7 @@ impl Server {
         Ok(Server { server_key, gemm })
     }
 
-    pub fn predict(&self, x_q: &[FheInt8]) -> FheInt8 {
+    pub fn predict(&self, x_q: &[FheInt8]) -> FheUint2 {
         let p = self.gemm.select_features(x_q);
         let q = self.gemm.compare_with_thresholds(&p);
         let s = self.gemm.compute_paths(&q);
@@ -42,8 +42,8 @@ mod tests {
     #[derive(Deserialize)]
     struct TestVector {
         x_q: Vec<i8>,
-        plain_pred: i8,
-        y: i8,
+        plain_pred: u8,
+        y: u8,
     }
 
     #[test]
@@ -71,7 +71,7 @@ mod tests {
             let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
             total_predict_ms += elapsed_ms;
 
-            let pred: i8 = out_enc.decrypt(&client_key);
+            let pred: u8 = out_enc.decrypt(&client_key);
             println!(
                 "row {:2}: pred={} plain_pred={} y={} ({:.1} ms)",
                 idx, pred, v.plain_pred, v.y, elapsed_ms
