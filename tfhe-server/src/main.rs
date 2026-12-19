@@ -1,17 +1,29 @@
-mod models;
-
 use actix_web::{web, App, HttpServer, HttpResponse, Responder};
 use std::sync::Arc;
 use tfhe::prelude::*;
 use tfhe::{generate_keys, set_server_key, ConfigBuilder, FheUint8};
 use parking_lot::Mutex;
 use log::info;
-use models::*;
+use private_trees::tfhe_utils::*;
 
 // Only the ClientKey can decrypt; it is used by /encrypt and /decrypt.
 // The ServerKey (evaluation key) is installed per worker thread, see main().
 struct AppState {
     client_key: Arc<tfhe::ClientKey>,
+}
+
+fn encrypted_response(ct: &FheUint8) -> HttpResponse {
+    match postcard::to_allocvec(ct) {
+        Ok(bytes) => HttpResponse::Ok().json(EncryptResponse {
+            encrypted_value: base64::encode(&bytes),
+        }),
+        Err(e) => {
+            eprintln!("Serialization error: {}", e);
+            HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": "Failed to serialize result"
+            }))
+        }
+    }
 }
 
 // Endpoint: POST /encrypt
@@ -128,31 +140,6 @@ async fn compare_keyless(
     }
 }
 
-// Returns Enc(1) if value > threshold, else Enc(0).
-// Scalar comparison against a clear threshold: TFHE-rs evaluates it with
-// programmable bootstraps whose lookup tables are derived from the threshold,
-// using only the ServerKey (which cannot decrypt).
-fn apply_comparison_lut_keyless(encrypted_value: &FheUint8, threshold: u8) -> FheUint8 {
-    encrypted_value.gt(threshold).cast_into()
-}
-
-fn decode_ciphertext(b64: &str) -> Result<FheUint8, HttpResponse> {
-    let bytes = base64::decode(b64).map_err(|_| {
-        HttpResponse::BadRequest().json(serde_json::json!({ "error": "Invalid base64 encoding" }))
-    })?;
-    postcard::from_bytes(&bytes).map_err(|_| {
-        HttpResponse::BadRequest().json(serde_json::json!({ "error": "Invalid encrypted value format" }))
-    })
-}
-
-fn resolve_operand(op: &Operand) -> Result<FheUint8, HttpResponse> {
-    match op {
-        // Trivial encryption: a noiseless public constant, no key material needed
-        Operand::Plain(v) => Ok(FheUint8::encrypt_trivial(*v)),
-        Operand::Encrypted(b64) => decode_ciphertext(b64),
-    }
-}
-
 // Endpoint: POST /select
 // Homomorphic multiplexer: returns condition ? if_true : if_false, all under encryption.
 // Uses only the ServerKey; the server never learns which branch was chosen.
@@ -173,20 +160,6 @@ async fn select(req: web::Json<SelectRequest>) -> impl Responder {
     let result = condition.ne(0u8).if_then_else(&if_true, &if_false);
 
     match postcard::to_allocvec(&result) {
-        Ok(bytes) => HttpResponse::Ok().json(SelectResponse {
-            encrypted_result: base64::encode(&bytes),
-        }),
-        Err(e) => {
-            eprintln!("Serialization error: {}", e);
-            HttpResponse::InternalServerError().json(serde_json::json!({
-                "error": "Failed to serialize result"
-            }))
-        }
-    }
-}
-
-fn encrypted_response(ct: &FheUint8) -> HttpResponse {
-    match postcard::to_allocvec(ct) {
         Ok(bytes) => HttpResponse::Ok().json(SelectResponse {
             encrypted_result: base64::encode(&bytes),
         }),
@@ -267,3 +240,4 @@ async fn main() -> std::io::Result<()> {
     .run()
     .await
 }
+

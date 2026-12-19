@@ -7,6 +7,10 @@ edition = "2024"
 tfhe = { version = "*", features = ["integer"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+actix-web = "4"
+base64 = "0.22"
+postcard = { version = "1.0", features = ["alloc"] }
+csv = "1.3"
 
 [profile.dev.package."*"]
 opt-level = 3
