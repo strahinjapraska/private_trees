@@ -36,9 +36,8 @@ def q_a(x: float, Q: dict, p: int) -> int:
     return max(0, min(2**p - 1, q))
 
 # Algorithm 1 Step 3
-def quantize_threshold(tau: float, Q: dict, p: int) -> int:
-    tau_prime = math.floor(tau / Q["delta"]) + Q["z"]
-    return max(-1, min(2**p - 1, tau_prime))
+def quantize_threshold(tau: float) -> int:
+    return math.floor(tau)
 
 # Algorithm 1
 def quantize(tree: dict, X: list, p: int) -> tuple[dict, list]:
@@ -49,11 +48,10 @@ def quantize(tree: dict, X: list, p: int) -> tuple[dict, list]:
         if "Internal" in n:
             i = n["Internal"]
             nodes.append({"Internal": {**i, "threshold": quantize_threshold(
-                i["threshold"], Q_X[i["feature"]], p)}})
+                i["threshold"])}})
         else:
             nodes.append(n)
     return Q_X, nodes
-
 
 def predict(nodes: list, x: list) -> int:
     i = 0
@@ -61,6 +59,16 @@ def predict(nodes: list, x: list) -> int:
         n = nodes[i]["Internal"]
         i = n["left"] if x[n["feature"]] <= (n["threshold"]) else n["right"]
     return nodes[i]["Leaf"]["class_id"]
+
+def benchmark(nodes: list, X: list, tree: dict, p: int) -> float:
+    correct = 0
+    Q_X, nodes_q = quantize(tree, X, p)
+    for x in X:
+        y_pred = predict(nodes_q, x)
+        y_true = predict(nodes, x)
+        if y_pred == y_true:
+            correct += 1
+    return correct / len(X)
 
 if __name__ == "__main__":
     p = 6
@@ -74,5 +82,8 @@ if __name__ == "__main__":
         "Q_X": {tree["features"][j]: {"feature": j, **Q} for j, Q in Q_X.items()},
         "nodes": nodes_q,
     }
+
+    print(f"Benchmark accuracy: {benchmark(tree['nodes'], X, tree, p):.4f}")
+
     with open(PATH / "tree_quantized.json", "w") as f:
         json.dump(out, f, indent=2)
