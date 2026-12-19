@@ -29,35 +29,16 @@ pub struct Tree<T = f32> {
 }
 
 impl Tree<f32> {
-    /// Creates a `Tree<f32>` from a JSON file at the given path.
-    /// 
-    /// # Arguments
-    /// 
-    /// * `path` - Path to the tree JSON file
-    /// 
-    /// # Errors
-    /// 
-    /// Returns an error if the file cannot be read or if JSON parsing fails.
     pub fn from_json<P: AsRef<std::path::Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
         let json = std::fs::read_to_string(path)?;
         let tree = serde_json::from_str(&json)?;
         Ok(tree)
     }
 
-    /// Makes plaintext predictions on a batch of samples.
-    /// 
-    /// # Arguments
-    /// 
-    /// * `samples` - A slice of samples, where each sample is a slice of feature values
-    /// 
-    /// # Returns
-    /// 
-    /// A vector of predicted class IDs (u8)
     pub fn predict(&self, samples: &[&[f32]]) -> Vec<u8> {
         samples.iter().map(|sample| self._traverse_tree(sample, 0)).collect()
     }
 
-    /// Traverses the tree to make a prediction for a single sample.
     fn _traverse_tree(&self, sample: &[f32], node_idx: usize) -> u8 {
         match &self.nodes[node_idx] {
             Node::Leaf { class_id } => *class_id,
@@ -78,15 +59,6 @@ impl Tree<f32> {
 }
 
 impl Tree<i16> {
-    /// Creates a `Tree<i16>` from a JSON file at the given path.
-    /// 
-    /// # Arguments
-    /// 
-    /// * `path` - Path to the quantized tree JSON file
-    /// 
-    /// # Errors
-    /// 
-    /// Returns an error if the file cannot be read or if JSON parsing fails.
     pub fn from_quantized_json<P: AsRef<std::path::Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
         let json = std::fs::read_to_string(path)?;
         let tree = serde_json::from_str(&json)?;
@@ -95,26 +67,16 @@ impl Tree<i16> {
 
     /// Makes encrypted predictions on a batch of encrypted samples.
     /// Uses oblivious tree traversal: both subtrees are evaluated and blended.
-    /// 
-    /// # Arguments
-    /// 
-    /// * `encrypted_samples` - A slice of samples, where each sample is a slice of base64-encoded ciphertexts
-    /// * `client_key` - Reference to the TFHE client key (for trivial encryption)
-    /// 
-    /// # Returns
-    /// 
-    /// A vector of base64-encoded encrypted class IDs
     pub fn predict_encrypted(
         &self,
-        encrypted_samples: &[&[String]],
-        client_key: &tfhe::ClientKey,
+        encrypted_samples: &[&[String]]
     ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         use tfhe::prelude::*;
 
         encrypted_samples
             .iter()
             .map(|sample| {
-                self._traverse_tree_encrypted(sample, 0, client_key)
+                self._traverse_tree_encrypted(sample, 0)
                     .map(|ct| {
                         let bytes = postcard::to_allocvec(&ct).unwrap_or_default();
                         base64::encode(&bytes)
@@ -129,7 +91,6 @@ impl Tree<i16> {
         &self,
         sample: &[String],
         node_idx: usize,
-        client_key: &tfhe::ClientKey,
     ) -> Result<tfhe::FheUint8, Box<dyn std::error::Error>> {
         use tfhe::prelude::*;
 
@@ -148,17 +109,12 @@ impl Tree<i16> {
                 let encrypted_feature_bytes = base64::decode(&sample[*feature])?;
                 let encrypted_feature: tfhe::FheUint8 = postcard::from_bytes(&encrypted_feature_bytes)?;
 
-                // Determine if we should go right: Enc(encrypted_feature > threshold)
                 let go_right: tfhe::FheUint8 = encrypted_feature.gt(*threshold as u8).cast_into();
 
-                // Recursively evaluate both subtrees
-                let left_result = self._traverse_tree_encrypted(sample, *left, client_key)?;
-                let right_result = self._traverse_tree_encrypted(sample, *right, client_key)?;
+                let left_result = self._traverse_tree_encrypted(sample, *left)?;
+                let right_result = self._traverse_tree_encrypted(sample, *right)?;
 
-                // Compute go_left = 1 - go_right = (255 * go_right + 1) mod 256
                 let go_left = (&go_right * 255u8) + 1u8;
-
-                // Blend: result = go_right * right + go_left * left
                 let result = (&go_right * &right_result) + (&go_left * &left_result);
 
                 Ok(result)

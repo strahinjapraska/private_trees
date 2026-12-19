@@ -162,7 +162,7 @@ fn run_encrypted(X: &[Vec<f32>]) -> Result<(Vec<u8>, f64, f64, f64), Box<dyn std
     // Predict encrypted
     let start_pred = Instant::now();
     let samples_enc: Vec<&[String]> = X_enc.iter().map(|v| v.as_slice()).collect();
-    let preds_enc = tree_q.predict_encrypted(&samples_enc, &client_key)?;
+    let preds_enc = tree_q.predict_encrypted(&samples_enc)?;
     let t_predict = start_pred.elapsed().as_secs_f64();
 
     // Decrypt results
