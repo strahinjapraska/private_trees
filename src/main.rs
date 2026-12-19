@@ -24,6 +24,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>>{
     let tree: Tree = serde_json::from_str(&json)?;
     println!("{:?}", tree);
 
+    let q_json = std::fs::read_to_string("src/python/tree_quantized.json")?;
+    let q_tree: Tree<i16> = serde_json::from_str(&q_json)?;
+    println!(
+        "Loaded quantized tree: p={:?}, {} quantizers, {} nodes",
+        q_tree.p,
+        q_tree.q_x.len(),
+        q_tree.nodes.len()
+    );
+
     let forest_json = std::fs::read_to_string("src/python/forest.json")?;
     let forest: RandomForest = serde_json::from_str(&forest_json)?;
     println!(

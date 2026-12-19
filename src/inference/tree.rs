@@ -1,16 +1,31 @@
-use serde::Deserialize;
+use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize)]
-/// A decision tree structure that can be deserialized from JSON.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct FeatureQuantizer {
+    pub feature: usize,
+    pub delta: f64,
+    pub z: i32,
+    pub min: f64,
+    pub max: f64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+/// A decision tree structure that can be serialized/deserialized from JSON.
+/// Defaults to `f32` thresholds for unquantized trees; use `Tree<i16>` for quantized trees.
 /// Example usage:
 /// ```
-/// let json = std::fs::read_to_string("tree.json")?;
-/// let tree: Tree = serde_json::from_str(&json)?;
+/// let json = std::fs::read_to_string("tree_quantized.json")?;
+/// let tree: Tree<i16> = serde_json::from_str(&json)?;
 /// ```
-pub struct Tree {
+pub struct Tree<T = f32> {
     #[serde(default)]
     pub features: Vec<String>,
-    pub nodes: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p: Option<u8>,
+    #[serde(default, rename = "Q_X", skip_serializing_if = "HashMap::is_empty")]
+    pub q_x: HashMap<String, FeatureQuantizer>,
+    pub nodes: Vec<Node<T>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -27,11 +42,11 @@ pub struct RandomForest {
     pub trees: Vec<Tree>,
 }
 
-#[derive(Debug, Deserialize)]
-pub enum Node {
+#[derive(Debug, Deserialize, Serialize)]
+pub enum Node<T = f32> {
     Internal {
         feature: usize,
-        threshold: f32,
+        threshold: T,
         left: usize,
         right: usize,
     },
