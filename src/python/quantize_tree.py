@@ -66,7 +66,7 @@ def predict(nodes, x):
     return nodes[i]["Leaf"]["class_id"]
 
 if __name__ == "__main__":
-    p = 6
+    p = 3
     tree = json.load(open(PATH / "tree.json"))
     X = load_rows(tree["features"])
 

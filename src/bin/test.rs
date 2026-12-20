@@ -3,6 +3,8 @@ use std::fs::File;
 use std::time::Instant;
 use csv::ReaderBuilder;
 use private_trees::inference::tree::Tree;
+use tfhe::shortint::gen_keys;
+use tfhe::shortint::parameters::PARAM_MESSAGE_2_CARRY_2_KS_PBS_GAUSSIAN_2M128;
 
 const CLASS_IDS: &[(&str, u8)] = &[("Adelie", 0), ("Chinstrap", 1), ("Gentoo", 2)];
 const REQUIRED: &[&str] = &[
@@ -100,8 +102,6 @@ fn run_plain(X: &[Vec<f32>]) -> Result<(Vec<u8>, f64), Box<dyn std::error::Error
 }
 
 fn run_encrypted(X: &[Vec<f32>]) -> Result<(Vec<u8>, f64, f64, f64), Box<dyn std::error::Error>> {
-    use tfhe::prelude::*;
-
     // Load quantized tree data
     let quantized_data = std::fs::read_to_string("src/python/tree_quantized.json")?;
     let quantized_json: serde_json::Value = serde_json::from_str(&quantized_data)?;
@@ -127,8 +127,7 @@ fn run_encrypted(X: &[Vec<f32>]) -> Result<(Vec<u8>, f64, f64, f64), Box<dyn std
     }
 
     // Generate TFHE keys
-    let (client_key, server_key) = tfhe::generate_keys(tfhe::ConfigBuilder::default().build());
-    tfhe::set_server_key(server_key);
+    let (client_key, server_key) = gen_keys(PARAM_MESSAGE_2_CARRY_2_KS_PBS_GAUSSIAN_2M128);
 
     // Load quantized tree
     let tree_q = Tree::<i16>::from_quantized_json("src/python/tree_quantized.json")?;
@@ -142,16 +141,12 @@ fn run_encrypted(X: &[Vec<f32>]) -> Result<(Vec<u8>, f64, f64, f64), Box<dyn std
             if let Some((delta, z)) = quantizers.get(&feature_idx) {
                 // Quantize: q_a(x) = round((x - min) / delta) + z
                 // For simplicity, we approximate by: (value / delta + z) as i16
-                let q_val = (((value as f64 / delta) + (*z as f64)).round()) as u8;
-                let encrypted = tfhe::FheUint8::try_encrypt(q_val, &client_key)?;
-                
-                let bytes = postcard::to_allocvec(&encrypted).unwrap_or_default();
-                enc_sample.push(base64::encode(&bytes));
+                let max_q = ((1u64 << p) - 1) as f64;
+                let q_val = (value as f64 / delta + *z as f64).round().clamp(0.0, max_q) as u64;
+                enc_sample.push(client_key.unchecked_encrypt(q_val));
             } else {
                 // For features not in quantizers, use trivial encryption
-                let encrypted = tfhe::FheUint8::encrypt_trivial(value as u8);
-                let bytes = postcard::to_allocvec(&encrypted).unwrap_or_default();
-                enc_sample.push(base64::encode(&bytes));
+                enc_sample.push(client_key.unchecked_encrypt(value as u64));
             }
         }
         X_enc.push(enc_sample);
@@ -161,18 +156,17 @@ fn run_encrypted(X: &[Vec<f32>]) -> Result<(Vec<u8>, f64, f64, f64), Box<dyn std
 
     // Predict encrypted
     let start_pred = Instant::now();
-    let samples_enc: Vec<&[String]> = X_enc.iter().map(|v| v.as_slice()).collect();
-    let preds_enc = tree_q.predict_encrypted(&samples_enc)?;
+    let preds_enc = X_enc
+        .iter()
+        .map(|sample| tree_q.predict_shortint(&server_key, sample))
+        .collect::<Result<Vec<_>, _>>()?;
     let t_predict = start_pred.elapsed().as_secs_f64();
 
     // Decrypt results
     let start_dec = Instant::now();
     let mut preds = Vec::new();
-    for enc_pred_b64 in &preds_enc {
-        let bytes = base64::decode(enc_pred_b64)?;
-        let encrypted_result: tfhe::FheUint8 = postcard::from_bytes(&bytes)?;
-        let result: u8 = encrypted_result.decrypt(&client_key);
-        preds.push(result);
+    for enc_pred in &preds_enc {
+        preds.push(client_key.decrypt(enc_pred) as u8);
     }
     let t_decrypt = start_dec.elapsed().as_secs_f64();
     println!("decrypted {} results in {:.2}s", preds.len(), t_decrypt);

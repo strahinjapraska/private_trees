@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use tfhe::shortint::server_key::CheckError;
+use tfhe::shortint::{Ciphertext, ServerKey};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct FeatureQuantizer {
@@ -8,6 +10,13 @@ pub struct FeatureQuantizer {
     pub z: i32,
     pub min: f64,
     pub max: f64,
+}
+
+impl FeatureQuantizer {
+    pub fn quantize(&self, x: f64, p: u8) -> u64 {
+        let max_q = ((1u64 << p) - 1) as f64;
+        ((x / self.delta + 0.5).floor() + self.z as f64).clamp(0.0, max_q) as u64
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -63,6 +72,54 @@ impl Tree<i16> {
         let json = std::fs::read_to_string(path)?;
         let tree = serde_json::from_str(&json)?;
         Ok(tree)
+    }
+
+    pub fn predict_shortint(
+        &self,
+        server_key: &ServerKey,
+        sample: &[Ciphertext],
+    ) -> Result<Ciphertext, CheckError> {
+        let zero = server_key.create_trivial(0);
+        self._traverse_tree_shortint(server_key, sample, 0, &zero)
+    }
+
+    fn _traverse_tree_shortint(
+        &self,
+        server_key: &ServerKey,
+        sample: &[Ciphertext],
+        node_idx: usize,
+        penalties: &Ciphertext,
+    ) -> Result<Ciphertext, CheckError> {
+        match &self.nodes[node_idx] {
+            Node::Leaf { class_id: 0 } => Ok(server_key.create_trivial(0)),
+            Node::Leaf { class_id } => {
+                let class_if_zero = server_key
+                    .generate_lookup_table(|x| if x == 0 { *class_id as u64 } else { 0 });
+                Ok(server_key.apply_lookup_table(penalties, &class_if_zero))
+            }
+            Node::Internal {
+                feature,
+                threshold,
+                left,
+                right,
+            } => {
+                let tau = *threshold as i64;
+                let children = [
+                    (*left, server_key.generate_lookup_table(|x| (x as i64 > tau) as u64)),
+                    (*right, server_key.generate_lookup_table(|x| (x as i64 <= tau) as u64)),
+                ];
+                std::thread::scope(|scope| {
+                    let [left_sum, right_sum] = children.map(|(child, is_wrong)| {
+                        scope.spawn(move || {
+                            let wrong = server_key.apply_lookup_table(&sample[*feature], &is_wrong);
+                            let count = server_key.checked_add(penalties, &wrong)?;
+                            self._traverse_tree_shortint(server_key, sample, child, &count)
+                        })
+                    });
+                    server_key.checked_add(&left_sum.join().unwrap()?, &right_sum.join().unwrap()?)
+                })
+            }
+        }
     }
 
     /// Makes encrypted predictions on a batch of encrypted samples.
@@ -149,6 +206,3 @@ pub enum Node<T = f32> {
         class_id: u8,
     },
 }
-
-
-
