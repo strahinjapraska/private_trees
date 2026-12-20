@@ -145,6 +145,75 @@ fn quantize_value(value: f32, q: &FeatureQuantizer, p: u8) -> u8 {
     ((f64::from(value) / q.delta + 0.5).floor() + f64::from(q.z)).clamp(0.0, max) as u8
 }
 
+struct EncryptedRun {
+    predictions: Vec<u8>,
+    encrypt_time: f64,
+    predict_time: f64,
+    decrypt_time: f64,
+}
+
+fn run_encrypted(forest: &RandomForest<i16>, samples: &[Vec<f32>], p: u8) -> Result<EncryptedRun> {
+    let (client_key, server_key) = tfhe::generate_keys(tfhe::ConfigBuilder::default().build());
+    tfhe::set_server_key(server_key);
+
+    let start = Instant::now();
+    let encrypted_samples = samples
+        .iter()
+        .map(|sample| {
+            sample
+                .iter()
+                .zip(&forest.features)
+                .map(|(&value, feature)| -> Result<String> {
+                    let encrypted = match forest.q_x.get(feature) {
+                        Some(q) => {
+                            tfhe::FheUint8::try_encrypt(quantize_value(value, q, p), &client_key)?
+                        }
+                        None => tfhe::FheUint8::encrypt_trivial(0u8),
+                    };
+                    Ok(STANDARD.encode(postcard::to_allocvec(&encrypted)?))
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let encrypt_time = start.elapsed().as_secs_f64();
+    println!("encrypted {} rows in {:.2}s", samples.len(), encrypt_time);
+
+    let start = Instant::now();
+    let mut encrypted_predictions = Vec::with_capacity(samples.len());
+    for (index, sample) in encrypted_samples.iter().enumerate() {
+        encrypted_predictions.extend(forest.predict_encrypted(&[sample.as_slice()])?);
+        println!(
+            "encrypted predict: {}/{} rows, {:.1}s elapsed",
+            index + 1,
+            samples.len(),
+            start.elapsed().as_secs_f64()
+        );
+    }
+    let predict_time = start.elapsed().as_secs_f64();
+
+    let start = Instant::now();
+    let predictions = encrypted_predictions
+        .iter()
+        .map(|prediction| -> Result<u8> {
+            let bytes = STANDARD.decode(prediction)?;
+            let encrypted: tfhe::FheUint8 = postcard::from_bytes(&bytes)?;
+            Ok(encrypted.decrypt(&client_key))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let decrypt_time = start.elapsed().as_secs_f64();
+    println!(
+        "decrypted {} results in {:.2}s",
+        predictions.len(),
+        decrypt_time
+    );
+    Ok(EncryptedRun {
+        predictions,
+        encrypt_time,
+        predict_time,
+        decrypt_time,
+    })
+}
+
 fn accuracy(predictions: &[u8], labels: &[u8]) -> Result<f64> {
     if predictions.len() != labels.len() || labels.is_empty() {
         return Err("cannot compare empty or differently sized predictions".into());
@@ -190,57 +259,12 @@ fn main() -> Result<()> {
     );
 
     println!("\n2/2 encrypted forest (quantized thresholds)");
-    let (client_key, server_key) = tfhe::generate_keys(tfhe::ConfigBuilder::default().build());
-    tfhe::set_server_key(server_key);
-
-    let start = Instant::now();
-    let encrypted_samples = dataset
-        .samples
-        .iter()
-        .map(|sample| {
-            sample
-                .iter()
-                .zip(&forest_q.features)
-                .map(|(&value, feature)| -> Result<String> {
-                    let encrypted = match forest_q.q_x.get(feature) {
-                        Some(q) => {
-                            tfhe::FheUint8::try_encrypt(quantize_value(value, q, p), &client_key)?
-                        }
-                        None => tfhe::FheUint8::encrypt_trivial(0u8),
-                    };
-                    Ok(STANDARD.encode(postcard::to_allocvec(&encrypted)?))
-                })
-                .collect::<Result<Vec<_>>>()
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let encrypt_time = start.elapsed().as_secs_f64();
-    println!("encrypted {} rows in {:.2}s", samples.len(), encrypt_time);
-
-    let encrypted_refs: Vec<&[String]> = encrypted_samples.iter().map(Vec::as_slice).collect();
-    let start = Instant::now();
-    let encrypted_predictions = forest_q.predict_encrypted(&encrypted_refs)?;
-    let predict_time = start.elapsed().as_secs_f64();
-    println!(
-        "encrypted predict: {} rows in {:.2}s",
-        samples.len(),
-        predict_time
-    );
-
-    let start = Instant::now();
-    let decrypted = encrypted_predictions
-        .iter()
-        .map(|prediction| -> Result<u8> {
-            let bytes = STANDARD.decode(prediction)?;
-            let encrypted: tfhe::FheUint8 = postcard::from_bytes(&bytes)?;
-            Ok(encrypted.decrypt(&client_key))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let decrypt_time = start.elapsed().as_secs_f64();
-    println!(
-        "decrypted {} results in {:.2}s",
-        decrypted.len(),
-        decrypt_time
-    );
+    let EncryptedRun {
+        predictions: decrypted,
+        encrypt_time,
+        predict_time,
+        decrypt_time,
+    } = run_encrypted(&forest_q, &dataset.samples, p)?;
 
     println!("\n{:<28}{:>14}{:>14}", "", "plaintext", "encrypted");
     println!(
@@ -327,6 +351,33 @@ mod tests {
         assert!(validate_quantized_forest(&plain, &quantized).is_err());
         quantized.p = Some(9);
         assert!(validate_quantized_forest(&plain, &quantized).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn encrypts_predicts_and_decrypts_a_forest_batch() -> Result<()> {
+        let json = r#"{
+            "features": ["x"],
+            "classes": ["a", "b"],
+            "p": 6,
+            "Q_X": {"x": {"feature": 0, "delta": 1.0, "z": 0, "min": 0.0, "max": 63.0}},
+            "trees": [
+                {"nodes": [
+                    {"Internal": {"feature": 0, "threshold": 0, "left": 1, "right": 2}},
+                    {"Leaf": {"class_id": 0}},
+                    {"Leaf": {"class_id": 1}}
+                ]},
+                {"nodes": [{"Leaf": {"class_id": 1}}]}
+            ]
+        }"#;
+        let plain: RandomForest<f32> = serde_json::from_str(json)?;
+        let quantized: RandomForest<i16> = serde_json::from_str(json)?;
+        let p = validate_quantized_forest(&plain, &quantized)?;
+        let samples = vec![vec![0.0], vec![1.0]];
+        let plain_predictions = plain.predict(&[&samples[0], &samples[1]])?;
+        let encrypted = run_encrypted(&quantized, &samples, p)?;
+        assert_eq!(plain_predictions, vec![0, 1]);
+        assert_eq!(encrypted.predictions, plain_predictions);
         Ok(())
     }
 }
