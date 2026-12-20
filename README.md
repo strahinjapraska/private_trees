@@ -35,3 +35,31 @@ total (s)                           0.0001         34.95
 predict per row (ms)                0.0083        3481.5
 Encrypted predictions agreeing with plaintext: 100.00%
 ```
+
+## Test the random forest
+
+Generate the quantized model with `python3 src/python/quantize_forest.py`, then
+run `cargo run --bin test_forest`. It tests the first 10 usable rows; pass a
+different count, for example `cargo run --bin test_forest -- 1`. Encrypted
+forest inference can be slow.
+
+The result for only one row should be like this:
+```
+Loaded 1 rows and 100 trees
+
+1/2 plaintext forest (unquantized thresholds)
+plaintext predict: 1 rows in 0.0003s
+
+2/2 encrypted forest (quantized thresholds)
+encrypted 1 rows in 0.01s
+encrypted predict: 1/1 rows, 939.2s elapsed
+decrypted 1 results in 0.00s
+
+                                 plaintext     encrypted
+accuracy                            100.0%        100.0%
+encrypt (s)                              -        0.0081
+predict (s)                         0.0003      939.1706
+decrypt (s)                              -        0.0019
+total (s)                           0.0003      939.1806
+predict per row (ms)                0.2645      939170.6
+```
