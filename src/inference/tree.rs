@@ -1,5 +1,8 @@
 use std::collections::HashMap;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
+
+pub use super::forest::RandomForest;
 
 use crate::inference::tensor::GemmTensors;
 
@@ -32,18 +35,103 @@ pub struct Tree<T = f32> {
     pub gemm: Option<GemmTensors>,
 }
 
-#[derive(Debug, Deserialize)]
-/// A random forest structure composed of multiple [`Tree`]s that can be deserialized from JSON.
-/// Example usage:
-/// ```
-/// let json = std::fs::read_to_string("forest.json")?;
-/// let forest: RandomForest = serde_json::from_str(&json)?;
-/// ```
-pub struct RandomForest {
-    pub features: Vec<String>,
-    #[serde(default)]
-    pub classes: Vec<String>,
-    pub trees: Vec<Tree>,
+impl Tree<f32> {
+    pub fn from_json<P: AsRef<std::path::Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
+        let json = std::fs::read_to_string(path)?;
+        let tree = serde_json::from_str(&json)?;
+        Ok(tree)
+    }
+
+    pub fn predict(&self, samples: &[&[f32]]) -> Vec<u8> {
+        samples.iter().map(|sample| self._traverse_tree(sample, 0)).collect()
+    }
+
+    fn _traverse_tree(&self, sample: &[f32], node_idx: usize) -> u8 {
+        match &self.nodes[node_idx] {
+            Node::Leaf { class_id } => *class_id,
+            Node::Internal {
+                feature,
+                threshold,
+                left,
+                right,
+            } => {
+                if sample[*feature] <= *threshold {
+                    self._traverse_tree(sample, *left)
+                } else {
+                    self._traverse_tree(sample, *right)
+                }
+            }
+        }
+    }
+}
+
+impl Tree<i16> {
+    pub fn from_quantized_json<P: AsRef<std::path::Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
+        let json = std::fs::read_to_string(path)?;
+        let tree = serde_json::from_str(&json)?;
+        Ok(tree)
+    }
+
+    /// Makes encrypted predictions on a batch of encrypted samples.
+    /// Uses oblivious tree traversal: both subtrees are evaluated and blended.
+    pub fn predict_encrypted(
+        &self,
+        encrypted_samples: &[&[String]]
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        encrypted_samples
+            .iter()
+            .map(|sample| {
+                let ct = self._traverse_tree_encrypted(sample, 0)?;
+                let bytes = postcard::to_allocvec(&ct)?;
+                Ok(STANDARD.encode(&bytes))
+            })
+            .collect()
+    }
+
+    /// Traverses the encrypted tree to make a prediction for a single encrypted sample.
+    /// Both subtrees are always evaluated and blended using homomorphic operations.
+    pub(super) fn _traverse_tree_encrypted(
+        &self,
+        sample: &[String],
+        node_idx: usize,
+    ) -> Result<tfhe::FheUint8, Box<dyn std::error::Error>> {
+        use tfhe::prelude::*;
+
+        match &self.nodes[node_idx] {
+            Node::Leaf { class_id } => {
+                // Return encrypted trivial encryption of class_id
+                Ok(tfhe::FheUint8::encrypt_trivial(*class_id))
+            }
+            Node::Internal {
+                feature,
+                threshold,
+                left,
+                right,
+            } => {
+                // this is here because after quantization, the threshold can just become
+                // 0 or 255, which means only a child of the node will be accessible
+                if *threshold < 0 {
+                    return self._traverse_tree_encrypted(sample, *right);
+                }
+                if *threshold >= u8::MAX as i16 {
+                    return self._traverse_tree_encrypted(sample, *left);
+                }
+                // Decode the encrypted feature value
+                let encrypted_feature_bytes = STANDARD.decode(&sample[*feature])?;
+                let encrypted_feature: tfhe::FheUint8 = postcard::from_bytes(&encrypted_feature_bytes)?;
+
+                let go_right: tfhe::FheUint8 = encrypted_feature.gt(*threshold as u8).cast_into();
+
+                let left_result = self._traverse_tree_encrypted(sample, *left)?;
+                let right_result = self._traverse_tree_encrypted(sample, *right)?;
+
+                let go_left = (&go_right * 255u8) + 1u8;
+                let result = (&go_right * &right_result) + (&go_left * &left_result);
+
+                Ok(result)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -58,4 +146,6 @@ pub enum Node<T = f32> {
         class_id: u8,
     },
 }
+
+
 
