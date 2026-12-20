@@ -1,7 +1,9 @@
-use serde::{Deserialize, Serialize};
-use tfhe::{FheBool, FheInt4, FheInt8, FheUint2};
 use rayon::prelude::*;
-use tfhe::prelude::*; 
+use serde::{Deserialize, Serialize};
+use tfhe::integer::RadixCiphertext;
+use tfhe::prelude::*;
+use tfhe::shortint::ServerKey as ShortintServerKey;
+use tfhe::{FheBool, FheInt8, FheUint2};
   
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct GemmTensors {
@@ -35,52 +37,70 @@ impl GemmTensors {
         .collect()
     }
 
-    /// C <- Q * C 
-    /// S <- R == C 
-    /// Computes path indicator for each leaf node in parallel by summing columns of C weighted by Q and checking if == D
-    pub fn compute_paths(&self, q: &[FheBool]) -> Vec<FheBool> {
+    /// R <- Q * C 
+    /// S <- R == D 
+    /// Returns Vec<FheUint2> (each encrypting 0 or 1).
+    pub fn compute_paths(&self, q: &[FheBool], sk: &ShortintServerKey) -> Vec<FheUint2> {
         let n_leaf = self.d.len();
-        let q_int : Vec<FheInt4> =  q.iter()
-            .map(|b| b.clone().cast_into())
-            .collect(); 
+        let q_left: Vec<_> = q.iter().map(|b| b.clone().into_raw_parts()).collect();
+        let q_right: Vec<_> = q.iter().map(|b| (!b).into_raw_parts()).collect();
 
         (0..n_leaf)
-        .into_par_iter() 
-        .map(|l|{
-            if self.l_q[l] == 0 {
-                return FheBool::encrypt_trivial(false);
-            }
-            let mut sum = FheInt4::encrypt_trivial(0i8); 
-            for i in 0..self.c.len(){
-                match self.c[i][l]{
-                    1 => sum = &sum + &q_int[i], 
-                    -1 => sum = &sum - &q_int[i], 
-                    _ => (), 
+            .into_par_iter()
+            .map(|l| {
+                if self.l_q[l] == 0 {
+                    return FheUint2::encrypt_trivial(0u8);
                 }
-            }
-            sum.eq(self.d[l])
-        }).collect()
+
+                let mut sum = sk.create_trivial(0);
+                let mut depth = 0u64;
+                for i in 0..self.c.len() {
+                    match self.c[i][l] {
+                        1 => {
+                            sk.unchecked_add_assign(&mut sum, &q_left[i]);
+                            depth += 1;
+                        }
+                        -1 => {
+                            sk.unchecked_add_assign(&mut sum, &q_right[i]);
+                            depth += 1;
+                        }
+                        _ => (),
+                    }
+                }
+
+                debug_assert!(
+                    depth <= sk.max_noise_level.get() as u64,
+                    "leaf {l} depth {depth} exceeds shortint max noise level {}",
+                    sk.max_noise_level.get()
+                );
+
+                let lut = sk.generate_lookup_table(|s| u64::from(s == depth));
+                let active = sk.apply_lookup_table(&sum, &lut);
+
+                FheUint2::from_raw_parts(
+                    RadixCiphertext::from(vec![active]),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                )
+            })
+            .collect()
     }
 
-    /// S <- R* L_q  
-    pub fn compute_output(&self, s: &[FheBool]) -> FheUint2{
-        let output: Vec<FheUint2> = 
+    /// T <- S * L_q (
+    pub fn compute_output(&self, s: &[FheUint2]) -> FheUint2 {
         s.par_iter()
-        .zip(self.l_q.par_iter()) 
-        .filter(|&(_, &leaf)|  leaf != 0)// skip if class id = 0 to not waste time multiplying
-        .map(|(s_l, &leaf) | {
-            let s_int = FheUint2::cast_from(s_l.clone()); 
-            if leaf == 1{
-                s_int // small optimization to avoid multiplying for no reason 
-            } else{
-                s_int * leaf 
-            }
-        }) 
-        .collect(); 
-
-        // Tree parallel sum 
-        output.into_par_iter().reduce_with(|a, b| a+ b).unwrap_or_else(|| FheUint2::encrypt_trivial(0u8))
-
+            .zip(self.l_q.par_iter())
+            .filter(|&(_, &leaf)| leaf != 0) // skip if class id = 0 to not waste time multiplying
+            .map(|(s_l, &leaf)| {
+                if leaf == 1 {
+                    s_l.clone() // small optimization to avoid multiplying for no reason
+                } else {
+                    s_l * leaf
+                }
+            })
+            .reduce_with(|a, b| a + b)
+            .unwrap_or_else(|| FheUint2::encrypt_trivial(0u8))
     }
 
 }

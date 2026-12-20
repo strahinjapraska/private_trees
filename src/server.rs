@@ -1,3 +1,5 @@
+use std::time::Instant;
+use tfhe::shortint::ServerKey as ShortintServerKey;
 use tfhe::{FheInt8, FheUint2, ServerKey, set_server_key};
 
 use crate::inference::tensor::GemmTensors;
@@ -5,6 +7,7 @@ use crate::inference::tree::Tree;
 
 pub struct Server {
     pub server_key: ServerKey,
+    pub shortint_sk: ShortintServerKey,
     pub gemm: GemmTensors,
 }
 
@@ -14,20 +17,48 @@ impl Server {
         let q_tree: Tree<i8> = serde_json::from_str(&q_json)?;
         let gemm = q_tree.gemm.expect("GEMM tensors not found in quantized tree");
 
+        let (int_sk, ..) = server_key.clone().into_raw_parts();
+        let shortint_sk = int_sk.into_raw_parts();
+
         // Install server_key on the current thread and all Rayon worker threads
         set_server_key(server_key.clone());
         rayon::broadcast(|_| {
             set_server_key(server_key.clone());
         });
 
-        Ok(Server { server_key, gemm })
+        Ok(Server {
+            server_key,
+            shortint_sk,
+            gemm,
+        })
     }
 
     pub fn predict(&self, x_q: &[FheInt8]) -> FheUint2 {
+        let t0 = Instant::now();
         let p = self.gemm.select_features(x_q);
+        let t_select = t0.elapsed();
+
+        let t1 = Instant::now();
         let q = self.gemm.compare_with_thresholds(&p);
-        let s = self.gemm.compute_paths(&q);
-        self.gemm.compute_output(&s)
+        let t_compare = t1.elapsed();
+
+        let t2 = Instant::now();
+        let s = self.gemm.compute_paths(&q, &self.shortint_sk);
+        let t_paths = t2.elapsed();
+
+        let t3 = Instant::now();
+        let out = self.gemm.compute_output(&s);
+        let t_output = t3.elapsed();
+
+        println!(
+            "  timings: select={:.3}ms | compare={:.1}ms | paths={:.1}ms | output={:.1}ms",
+            t_select.as_secs_f64() * 1000.0,
+            t_compare.as_secs_f64() * 1000.0,
+            t_paths.as_secs_f64() * 1000.0,
+            t_output.as_secs_f64() * 1000.0,
+        );
+
+        out
     }
 }
 
