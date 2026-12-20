@@ -1,5 +1,8 @@
 use std::collections::HashMap;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
+
+pub use super::forest::RandomForest;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct FeatureQuantizer {
@@ -71,23 +74,19 @@ impl Tree<i16> {
         &self,
         encrypted_samples: &[&[String]]
     ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        use tfhe::prelude::*;
-
         encrypted_samples
             .iter()
             .map(|sample| {
-                self._traverse_tree_encrypted(sample, 0)
-                    .map(|ct| {
-                        let bytes = postcard::to_allocvec(&ct).unwrap_or_default();
-                        base64::encode(&bytes)
-                    })
+                let ct = self._traverse_tree_encrypted(sample, 0)?;
+                let bytes = postcard::to_allocvec(&ct)?;
+                Ok(STANDARD.encode(&bytes))
             })
             .collect()
     }
 
     /// Traverses the encrypted tree to make a prediction for a single encrypted sample.
     /// Both subtrees are always evaluated and blended using homomorphic operations.
-    fn _traverse_tree_encrypted(
+    pub(super) fn _traverse_tree_encrypted(
         &self,
         sample: &[String],
         node_idx: usize,
@@ -105,8 +104,16 @@ impl Tree<i16> {
                 left,
                 right,
             } => {
+                // this is here because after quantization, the threshold can just become
+                // 0 or 255, which means only a child of the node will be accessible
+                if *threshold < 0 {
+                    return self._traverse_tree_encrypted(sample, *right);
+                }
+                if *threshold >= u8::MAX as i16 {
+                    return self._traverse_tree_encrypted(sample, *left);
+                }
                 // Decode the encrypted feature value
-                let encrypted_feature_bytes = base64::decode(&sample[*feature])?;
+                let encrypted_feature_bytes = STANDARD.decode(&sample[*feature])?;
                 let encrypted_feature: tfhe::FheUint8 = postcard::from_bytes(&encrypted_feature_bytes)?;
 
                 let go_right: tfhe::FheUint8 = encrypted_feature.gt(*threshold as u8).cast_into();
@@ -121,20 +128,6 @@ impl Tree<i16> {
             }
         }
     }
-}
-
-#[derive(Debug, Deserialize)]
-/// A random forest structure composed of multiple [`Tree`]s that can be deserialized from JSON.
-/// Example usage:
-/// ```
-/// let json = std::fs::read_to_string("forest.json")?;
-/// let forest: RandomForest = serde_json::from_str(&json)?;
-/// ```
-pub struct RandomForest {
-    pub features: Vec<String>,
-    #[serde(default)]
-    pub classes: Vec<String>,
-    pub trees: Vec<Tree>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
