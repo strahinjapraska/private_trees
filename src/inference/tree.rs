@@ -3,7 +3,6 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
 pub use super::forest::RandomForest;
-use serde::{Deserialize, Serialize};
 
 use crate::inference::tensor::GemmTensors;
 
