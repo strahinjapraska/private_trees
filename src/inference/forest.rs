@@ -4,9 +4,11 @@ use std::io::{Error as IoError, ErrorKind};
 use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tfhe::prelude::*;
 
+use super::forest_tensor::ForestGemmTensors;
 use super::tree::{FeatureQuantizer, Node, Tree};
 
 /// A random forest whose trees vote for the class with the lowest index on ties.
@@ -22,6 +24,8 @@ pub struct RandomForest<T = f32> {
     #[serde(default, rename = "Q_X", skip_serializing_if = "HashMap::is_empty")]
     pub q_x: HashMap<String, FeatureQuantizer>,
     pub trees: Vec<Tree<T>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemm: Option<ForestGemmTensors>,
 }
 
 fn invalid_model(message: &str) -> Box<dyn Error> {
@@ -168,6 +172,60 @@ impl RandomForest<i16> {
             })
             .collect()
     }
+
+    /// Parallel version of `predict_encrypted`: evaluates all trees in parallel across Rayon
+    /// workers (broadcasting `server_key` to each worker thread) before aggregating votes.
+    pub fn predict_encrypted_parallel(
+        &self,
+        encrypted_samples: &[&[String]],
+        server_key: &tfhe::ServerKey,
+    ) -> Result<Vec<String>, Box<dyn Error>> {
+        self.validate_samples(encrypted_samples)?;
+        rayon::broadcast(|_| tfhe::set_server_key(server_key.clone()));
+        tfhe::set_server_key(server_key.clone());
+
+        encrypted_samples
+            .iter()
+            .map(|sample| {
+                let n_classes = self.classes.len();
+                let tree_votes: Vec<Vec<tfhe::FheUint32>> = self
+                    .trees
+                    .par_iter()
+                    .map(|tree| {
+                        let prediction = tree
+                            ._traverse_tree_encrypted(sample, 0)
+                            .map_err(|e| e.to_string())?;
+                        let votes = (0..n_classes)
+                            .map(|class| prediction.eq(class as u8).cast_into())
+                            .collect();
+                        Ok(votes)
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+                    .map_err(|e| IoError::other(e))?;
+
+                let counts: Vec<tfhe::FheUint32> = (0..n_classes)
+                    .into_par_iter()
+                    .map(|class| {
+                        let mut sum = tfhe::FheUint32::encrypt_trivial(0u32);
+                        for votes in &tree_votes {
+                            sum = &sum + &votes[class];
+                        }
+                        sum
+                    })
+                    .collect();
+
+                let mut best_count = counts[0].clone();
+                let mut winner = tfhe::FheUint8::encrypt_trivial(0u8);
+                for (class, count) in counts.iter().enumerate().skip(1) {
+                    let better = count.gt(&best_count);
+                    best_count = better.if_then_else(count, &best_count);
+                    let candidate = tfhe::FheUint8::encrypt_trivial(class as u8);
+                    winner = better.if_then_else(&candidate, &winner);
+                }
+                Ok(STANDARD.encode(postcard::to_allocvec(&winner)?))
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +280,19 @@ mod tests {
             ])?,
             vec![0, 1]
         );
+
+        let quantized_actual = RandomForest::<i16>::from_quantized_json(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/python/forest_quantized.json"),
+        )?;
+        let gemm = quantized_actual
+            .gemm
+            .as_ref()
+            .expect("forest_quantized.json should include gemm tensors");
+        assert_eq!(gemm.a.len(), quantized_actual.trees.len());
+        assert_eq!(gemm.b.len(), quantized_actual.trees.len());
+        assert_eq!(gemm.c.len(), quantized_actual.trees.len());
+        assert_eq!(gemm.d.len(), quantized_actual.trees.len());
+        assert_eq!(gemm.l_q.len(), quantized_actual.trees.len());
         Ok(())
     }
 
