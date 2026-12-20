@@ -3,6 +3,9 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
 pub use super::forest::RandomForest;
+use serde::{Deserialize, Serialize};
+
+use crate::inference::tensor::GemmTensors;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct FeatureQuantizer {
@@ -29,6 +32,8 @@ pub struct Tree<T = f32> {
     #[serde(default, rename = "Q_X", skip_serializing_if = "HashMap::is_empty")]
     pub q_x: HashMap<String, FeatureQuantizer>,
     pub nodes: Vec<Node<T>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemm: Option<GemmTensors>,
 }
 
 impl Tree<f32> {
