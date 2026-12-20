@@ -59,33 +59,24 @@ impl GemmTensors {
 
         (0..self.l_q.len())
             .into_par_iter()
-            .filter(|&l| self.l_q[l] != 0)
+            .filter(|&l| self.l_q[l] != 0) // optimization: skip if 0 in order not to mulitply for no reason 
             .map(|l| {
                 let mut sum = sk.create_trivial(0);
-                let mut n_right = 0u64;
-                let mut depth = 0u64;
                 for i in 0..self.c.len() {
                     match self.c[i][l] {
-                        1 => {
-                            sk.unchecked_add_assign(&mut sum, &q[i]);
-                            depth += 1;
-                        }
-                        -1 => {
-                            sk.unchecked_add_assign(&mut sum, &q_right[i]);
-                            n_right += 1;
-                            depth += 1;
-                        }
+                        1 => sk.unchecked_add_assign(&mut sum, &q[i]),
+                        -1 => sk.unchecked_add_assign(&mut sum, &q_right[i]),
                         _ => (),
                     }
                 }
 
+                let target = self.d[l] as u64;
                 debug_assert!(
-                    depth <= sk.max_noise_level.get() as u64,
-                    "leaf {l} depth {depth} exceeds shortint max noise level {}",
+                    target <= sk.max_noise_level.get() as u64,
+                    "leaf {l} depth {target} exceeds shortint max noise level {}",
                     sk.max_noise_level.get()
                 );
 
-                let target = self.d[l] as u64 + n_right;
                 let class_id = self.l_q[l] as u64;
                 let lut = sk.generate_lookup_table(|s| if s == target { class_id } else { 0 });
                 sk.apply_lookup_table(&sum, &lut)

@@ -77,7 +77,7 @@ def build_gemm(nodes, n_features):
         if "Leaf" in node: 
             leaf_id = len(L_q) 
             L_q.append(node["Leaf"]["class_id"]) 
-            D.append(sum(1 for _, direction in path if direction == 1))
+            D.append(len(path))
             for i, direction in path: 
                 C[i][leaf_id] = direction 
 
@@ -98,7 +98,13 @@ def predict_gemm(gemm, x_q):
 
     P = [sum(x_q[j] * A[j][i] for j in range(len(x_q))) for i in range(n_int)]
     Q = [int(P[i] <= B[i]) for i in range(n_int)]
-    R = [sum(Q[i] * C[i][l] for i in range(n_int)) for l in range(n_leaf)]
+    R = [
+        sum(
+            Q[i] if C[i][l] == 1 else (1 - Q[i]) if C[i][l] == -1 else 0
+            for i in range(n_int)
+        )
+        for l in range(n_leaf)
+    ]
     S = [int(R[l] == D[l]) for l in range(n_leaf)]
 
     return sum(S[l] * L_q[l] for l in range(n_leaf))
