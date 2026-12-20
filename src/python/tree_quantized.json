@@ -12,46 +12,46 @@
     "Clutch Completion_No",
     "Clutch Completion_Yes"
   ],
-  "p": 6,
+  "p": 3,
   "Q_X": {
     "Culmen Length (mm)": {
       "feature": 0,
-      "delta": 0.4365079365079365,
-      "z": -73,
+      "delta": 3.9285714285714284,
+      "z": -8,
       "min": 32.1,
       "max": 59.6
     },
     "Culmen Depth (mm)": {
       "feature": 1,
-      "delta": 0.13333333333333333,
-      "z": -98,
+      "delta": 1.2,
+      "z": -10,
       "min": 13.1,
       "max": 21.5
     },
     "Body Mass (g)": {
       "feature": 3,
-      "delta": 57.142857142857146,
-      "z": -47,
+      "delta": 514.2857142857143,
+      "z": -5,
       "min": 2700.0,
       "max": 6300.0
     },
     "Island_Biscoe": {
       "feature": 4,
-      "delta": 0.015873015873015872,
+      "delta": 0.14285714285714285,
       "z": 0,
       "min": 0.0,
       "max": 1.0
     },
     "Island_Dream": {
       "feature": 5,
-      "delta": 0.015873015873015872,
+      "delta": 0.14285714285714285,
       "z": 0,
       "min": 0.0,
       "max": 1.0
     },
     "Sex_FEMALE": {
       "feature": 7,
-      "delta": 0.015873015873015872,
+      "delta": 0.14285714285714285,
       "z": 0,
       "min": 0.0,
       "max": 1.0
@@ -61,7 +61,7 @@
     {
       "Internal": {
         "feature": 1,
-        "threshold": 16,
+        "threshold": 3,
         "left": 1,
         "right": 4
       }
@@ -69,7 +69,7 @@
     {
       "Internal": {
         "feature": 3,
-        "threshold": 3750,
+        "threshold": 2,
         "left": 2,
         "right": 3
       }
@@ -87,7 +87,7 @@
     {
       "Internal": {
         "feature": 0,
-        "threshold": 42,
+        "threshold": 2,
         "left": 5,
         "right": 8
       }
@@ -95,7 +95,7 @@
     {
       "Internal": {
         "feature": 1,
-        "threshold": 16,
+        "threshold": 3,
         "left": 6,
         "right": 7
       }
@@ -113,7 +113,7 @@
     {
       "Internal": {
         "feature": 5,
-        "threshold": 0,
+        "threshold": 3,
         "left": 9,
         "right": 14
       }
@@ -121,7 +121,7 @@
     {
       "Internal": {
         "feature": 1,
-        "threshold": 17,
+        "threshold": 4,
         "left": 10,
         "right": 13
       }
@@ -129,7 +129,7 @@
     {
       "Internal": {
         "feature": 4,
-        "threshold": 0,
+        "threshold": 3,
         "left": 11,
         "right": 12
       }
@@ -152,7 +152,7 @@
     {
       "Internal": {
         "feature": 0,
-        "threshold": 44,
+        "threshold": 3,
         "left": 15,
         "right": 18
       }
@@ -160,7 +160,7 @@
     {
       "Internal": {
         "feature": 7,
-        "threshold": 0,
+        "threshold": 3,
         "left": 16,
         "right": 17
       }
@@ -306,15 +306,15 @@
       ]
     ],
     "B": [
-      24,
-      18,
-      24,
-      26,
-      31,
-      32,
-      31,
-      29,
-      31
+      3,
+      2,
+      2,
+      3,
+      3,
+      4,
+      3,
+      3,
+      3
     ],
     "C": [
       [

@@ -1,86 +1,105 @@
-use serde::{Deserialize, Serialize};
-use tfhe::{FheBool, FheInt4, FheInt8, FheUint2};
 use rayon::prelude::*;
-use tfhe::prelude::*; 
-  
+use serde::{Deserialize, Serialize};
+use tfhe::shortint::{Ciphertext, ServerKey};
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct GemmTensors {
     #[serde(rename = "A")]
-    pub a: Vec<Vec<u8>>,  
+    pub a: Vec<Vec<u8>>,
     #[serde(rename = "B")]
-    pub b: Vec<i8>,      
+    pub b: Vec<i8>,
     #[serde(rename = "C")]
-    pub c: Vec<Vec<i8>>, 
+    pub c: Vec<Vec<i8>>,
     #[serde(rename = "D")]
-    pub d: Vec<i8>,    
+    pub d: Vec<i8>,
     #[serde(rename = "L_q")]
     pub l_q: Vec<u8>,
 }
 
+/// 0-PBS boolean NOT (1 - ct) for a 0/1 shortint ciphertext (no +4 offset).
+fn shortint_not(ct: &Ciphertext, sk: &ServerKey) -> Ciphertext {
+    let mut neg = ct.clone();
+    let orig = neg.message_modulus;
+    neg.message_modulus.0 = 2;
+    sk.bitnot_assign(&mut neg);
+    neg.message_modulus = orig;
+    neg
+}
+
 impl GemmTensors {
-    /// P <- A*x_q 
-    /// Selects from x_q features based on A 
-    pub fn select_features<'a>(&self, x_q: &'a [FheInt8]) -> Vec<&'a FheInt8> {
+    /// Step 1: P <- x_q * A
+    pub fn select_features<'a>(&self, x_q: &'a [Ciphertext]) -> Vec<&'a Ciphertext> {
         (0..self.b.len())
             .map(|i| &x_q[self.a.iter().position(|row| row[i] == 1).unwrap()])
             .collect()
     }
 
-    /// Q <- P < B 
-    /// Computes encrypted comparisons in parallel
-    pub fn compare_with_thresholds(&self, p: &[&FheInt8]) -> Vec<FheBool>{
+    /// Step 2: Q <- P <= B
+    pub fn compare_with_thresholds(&self, p: &[&Ciphertext], sk: &ServerKey) -> Vec<Ciphertext> {
         p.par_iter()
-        .zip(&self.b)
-        .map(|(feat, &threshold)| feat.le(threshold)) 
-        .collect()
-    }
-
-    /// C <- Q * C 
-    /// S <- R == C 
-    /// Computes path indicator for each leaf node in parallel by summing columns of C weighted by Q and checking if == D
-    pub fn compute_paths(&self, q: &[FheBool]) -> Vec<FheBool> {
-        let n_leaf = self.d.len();
-        let q_int : Vec<FheInt4> =  q.iter()
-            .map(|b| b.clone().cast_into())
-            .collect(); 
-
-        (0..n_leaf)
-        .into_par_iter() 
-        .map(|l|{
-            if self.l_q[l] == 0 {
-                return FheBool::encrypt_trivial(false);
-            }
-            let mut sum = FheInt4::encrypt_trivial(0i8); 
-            for i in 0..self.c.len(){
-                match self.c[i][l]{
-                    1 => sum = &sum + &q_int[i], 
-                    -1 => sum = &sum - &q_int[i], 
-                    _ => (), 
+            .zip(&self.b)
+            .map(|(feat, &threshold)| {
+                if threshold < 0 {
+                    return sk.create_trivial(0);
                 }
-            }
-            sum.eq(self.d[l])
-        }).collect()
+                let t = threshold as u64;
+                let lut = sk.generate_lookup_table(|x| u64::from(x <= t));
+                let mut res = sk.apply_lookup_table(feat, &lut);
+                // Reset modulus from input's (8,2) to (4,4)
+                res.message_modulus = sk.message_modulus;
+                res.carry_modulus = sk.carry_modulus;
+                res
+            })
+            .collect()
     }
 
-    /// S <- R* L_q  
-    pub fn compute_output(&self, s: &[FheBool]) -> FheUint2{
-        let output: Vec<FheUint2> = 
-        s.par_iter()
-        .zip(self.l_q.par_iter()) 
-        .filter(|&(_, &leaf)|  leaf != 0)// skip if class id = 0 to not waste time multiplying
-        .map(|(s_l, &leaf) | {
-            let s_int = FheUint2::cast_from(s_l.clone()); 
-            if leaf == 1{
-                s_int // small optimization to avoid multiplying for no reason 
-            } else{
-                s_int * leaf 
-            }
-        }) 
-        .collect(); 
+    /// Steps 3 & 4 (+ leaf weighting(S*L_q)):
+    pub fn compute_paths(&self, q: &[Ciphertext], sk: &ServerKey) -> Vec<Ciphertext> {
+        let q_right: Vec<Ciphertext> = q.iter().map(|ct| shortint_not(ct, sk)).collect();
 
-        // Tree parallel sum 
-        output.into_par_iter().reduce_with(|a, b| a+ b).unwrap_or_else(|| FheUint2::encrypt_trivial(0u8))
+        (0..self.l_q.len())
+            .into_par_iter()
+            .filter(|&l| self.l_q[l] != 0)
+            .map(|l| {
+                let mut sum = sk.create_trivial(0);
+                let mut n_right = 0u64;
+                let mut depth = 0u64;
+                for i in 0..self.c.len() {
+                    match self.c[i][l] {
+                        1 => {
+                            sk.unchecked_add_assign(&mut sum, &q[i]);
+                            depth += 1;
+                        }
+                        -1 => {
+                            sk.unchecked_add_assign(&mut sum, &q_right[i]);
+                            n_right += 1;
+                            depth += 1;
+                        }
+                        _ => (),
+                    }
+                }
 
+                debug_assert!(
+                    depth <= sk.max_noise_level.get() as u64,
+                    "leaf {l} depth {depth} exceeds shortint max noise level {}",
+                    sk.max_noise_level.get()
+                );
+
+                let target = self.d[l] as u64 + n_right;
+                let class_id = self.l_q[l] as u64;
+                let lut = sk.generate_lookup_table(|s| if s == target { class_id } else { 0 });
+                sk.apply_lookup_table(&sum, &lut)
+            })
+            .collect()
     }
 
+    /// Step 5: T <- sum L_q S 
+    /// 0 PBS when <= 5 non-zero leaves; automatically refreshes noise if > 5 leaves.
+    pub fn compute_output(&self, mut leaves: Vec<Ciphertext>, sk: &ServerKey) -> Ciphertext {
+        let mut total = sk.create_trivial(0);
+        for ct in &mut leaves {
+            sk.smart_add_assign(&mut total, ct);
+        }
+        total
+    }
 }
