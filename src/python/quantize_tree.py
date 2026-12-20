@@ -36,8 +36,9 @@ def q_a(x: float, Q: dict, p: int) -> int:
     return max(0, min(2**p - 1, q))
 
 # Algorithm 1 Step 3
-def quantize_threshold(tau: float) -> int:
-    return math.floor(tau)
+def quantize_threshold(tau: float, Q: dict, p: int) -> int:
+    tau_prime = math.floor(tau / Q["delta"]) + Q["z"]
+    return max(-1, min(2**p - 1, tau_prime))
 
 # Algorithm 1
 def quantize(tree: dict, X: list, p: int) -> tuple[dict, list]:
@@ -48,7 +49,7 @@ def quantize(tree: dict, X: list, p: int) -> tuple[dict, list]:
         if "Internal" in n:
             i = n["Internal"]
             nodes.append({"Internal": {**i, "threshold": quantize_threshold(
-                i["threshold"])}})
+                i["threshold"], Q_X[i["feature"]], p)}})
         else:
             nodes.append(n)
     return Q_X, nodes
@@ -106,16 +107,22 @@ def benchmark(nodes: list, X: list, tree: dict, p: int) -> float:
     correct = 0
     Q_X, nodes_q = quantize(tree, X, p)
     for x in X:
-        y_pred = predict(nodes_q, x)
+        x_q = [q_a(v, Q_X[j], p) if j in Q_X else v for j, v in enumerate(x)]
+        y_pred = predict(nodes_q, x_q)
         y_true = predict(nodes, x)
         if y_pred == y_true:
             correct += 1
     return correct / len(X)
 
 if __name__ == "__main__":
-    p = 6
+
     tree = json.load(open(PATH / "tree.json"))
     X = load_rows(tree["features"])
+
+    for p in range(1, 9):
+        print(f"Benchmark accuracy: {benchmark(tree['nodes'], X, tree, p):.4f}")
+
+    p = 3
 
     Q_X, nodes_q = quantize(tree, X, p)
     gemm = build_gemm(nodes_q, len(tree["features"]))
@@ -127,8 +134,6 @@ if __name__ == "__main__":
         "nodes": nodes_q,
         "gemm": gemm,
     }
-
-    print(f"Benchmark accuracy: {benchmark(tree['nodes'], X, tree, p):.4f}")
 
     with open(PATH / "tree_quantized.json", "w") as f:
         json.dump(out, f, indent=2)
