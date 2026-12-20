@@ -12,7 +12,7 @@ pub struct Server {
 impl Server {
     pub fn new(server_key: ServerKey) -> Result<Server, Box<dyn std::error::Error>> {
         let q_json = std::fs::read_to_string("src/python/tree_quantized.json")?;
-        let q_tree: Tree<i8> = serde_json::from_str(&q_json)?;
+        let q_tree: Tree<i16> = serde_json::from_str(&q_json)?;
         let gemm = q_tree.gemm.expect("GEMM tensors not found in quantized tree");
 
         Ok(Server { server_key, gemm })
