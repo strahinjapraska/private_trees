@@ -7,7 +7,7 @@ pub struct GemmTensors {
     #[serde(rename = "A")]
     pub a: Vec<Vec<u8>>,
     #[serde(rename = "B")]
-    pub b: Vec<i8>,
+    pub b: Vec<i16>,
     #[serde(rename = "C")]
     pub c: Vec<Vec<i8>>,
     #[serde(rename = "D")]
